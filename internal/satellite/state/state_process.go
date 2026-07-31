@@ -532,6 +532,16 @@ func (f *FetchAndReplicateStateProcess) setupReplication() (Replicator, string, 
 
 	replicator := NewBasicReplicator(srcUsername, srcPassword, sourceURL, remoteURL, remoteUsername, remotePassword, useUnsecure)
 
+	p2pCfg := f.cm.GetP2PConfig()
+	if p2pCfg.Enabled {
+		peerTransport := NewPeerTransport(remoteURL, remoteUsername, remotePassword, srcUsername, srcPassword, useUnsecure)
+		replicator = NewPeerAwareReplicator(
+			p2pCfg,
+			replicator,
+			peerTransport.Acquire,
+		)
+	}
+
 	// Set up direct delivery if enabled, clear if disabled
 	dd := f.cm.GetDirectDeliveryConfig()
 	if dd.Enabled && dd.ImageDir != "" {
