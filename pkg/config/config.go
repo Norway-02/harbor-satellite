@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -187,6 +188,39 @@ type DirectDeliveryConfig struct {
 	ImageDir string `json:"image_dir,omitempty"` // auto-detected if empty
 }
 
+// P2PConfig holds settings for Air-Gapped Peer-to-Peer proxying.
+type P2PConfig struct {
+	Enabled                bool          `json:"enabled,omitempty"`
+	Peers                  []string      `json:"peers,omitempty"`
+	AcquisitionTimeout     time.Duration `json:"acquisition_timeout,omitempty"`
+	MaxConcurrentTransfers int           `json:"max_concurrent_transfers,omitempty"`
+}
+
+// UnmarshalJSON implements custom unmarshaling to handle time.Duration strings.
+func (p *P2PConfig) UnmarshalJSON(data []byte) error {
+	type Alias P2PConfig
+	aux := &struct {
+		AcquisitionTimeout string `json:"acquisition_timeout,omitempty"`
+		*Alias
+	}{
+		Alias: (*Alias)(p),
+	}
+
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	if aux.AcquisitionTimeout != "" {
+		d, err := time.ParseDuration(aux.AcquisitionTimeout)
+		if err != nil {
+			return err
+		}
+		p.AcquisitionTimeout = d
+	}
+
+	return nil
+}
+
 type AppConfig struct {
 	GroundControlURL          URL                    `json:"ground_control_url,omitempty"`
 	LogLevel                  string                 `json:"log_level,omitempty"`
@@ -204,6 +238,7 @@ type AppConfig struct {
 	HarborRegistryURL         string                 `json:"harbor_registry_url,omitempty"`
 	DirectDelivery            DirectDeliveryConfig   `json:"direct_delivery,omitempty"`
 	Audit                     AuditConfig            `json:"audit,omitempty"`
+	P2P                       P2PConfig              `json:"p2p,omitempty"`
 }
 
 type StateConfig struct {

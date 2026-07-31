@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/container-registry/harbor-satellite/internal/satellite/registry"
 	"github.com/robfig/cron/v3"
@@ -71,6 +72,12 @@ func ValidateAndEnforceDefaults(config *Config, defaultGroundControlURL string) 
 	}
 
 	warnings = append(warnings, validateRegistryFallbackConfig(config)...)
+
+	p2pWarnings, p2pErr := validateP2PConfig(config)
+	warnings = append(warnings, p2pWarnings...)
+	if p2pErr != nil {
+		return nil, warnings, p2pErr
+	}
 
 	warnings = append(warnings, validateAndEnforceAuditConfig(config)...)
 
@@ -383,6 +390,44 @@ func validateTLSConfig(tls *TLSConfig) ([]string, error) {
 
 	if tls.SkipVerify {
 		warnings = append(warnings, "TLS skip_verify is enabled, certificate verification will be skipped")
+	}
+
+	return warnings, nil
+}
+
+// validateP2PConfig validates P2P configuration when enabled.
+func validateP2PConfig(config *Config) ([]string, error) {
+	var warnings []string
+	p2p := &config.AppConfig.P2P
+	if !p2p.Enabled {
+		return warnings, nil
+	}
+
+	if len(p2p.Peers) == 0 {
+		return nil, errors.New("p2p is enabled but no peers are configured")
+	}
+
+	for _, peer := range p2p.Peers {
+		if _, err := url.ParseRequestURI(peer); err != nil {
+			return nil, fmt.Errorf("invalid peer URL %q: %w", peer, err)
+		}
+	}
+
+	if p2p.AcquisitionTimeout == 0 {
+		return nil, errors.New("acquisition_timeout is required when p2p is enabled")
+	}
+
+	if p2p.AcquisitionTimeout < 5*time.Second || p2p.AcquisitionTimeout > 5*time.Minute {
+		return nil, errors.New("acquisition_timeout must be between 5s and 5m")
+	}
+
+	if p2p.MaxConcurrentTransfers == 0 {
+		p2p.MaxConcurrentTransfers = 5
+		warnings = append(warnings, "max_concurrent_transfers not set, defaulting to 5")
+	}
+
+	if p2p.MaxConcurrentTransfers < 1 || p2p.MaxConcurrentTransfers > 20 {
+		return nil, errors.New("max_concurrent_transfers must be between 1 and 20")
 	}
 
 	return warnings, nil
