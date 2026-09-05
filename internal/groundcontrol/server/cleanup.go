@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"log"
 	"math/big"
 	"time"
@@ -55,7 +56,18 @@ func (s *Server) StartCleanupJob(ctx context.Context, cfg CleanupConfig) {
 }
 
 func (s *Server) runCleanupWithLock(ctx context.Context, days int) {
-	acquired, err := s.tryAcquireAdvisoryLock(ctx, cleanupLockID)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		log.Printf("Failed to obtain database connection for cleanup lock: %v", err)
+		return
+	}
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			log.Printf("Failed to close database connection after cleanup: %v", closeErr)
+		}
+	}()
+
+	acquired, err := s.tryAcquireAdvisoryLockOnConn(ctx, conn, cleanupLockID)
 	if err != nil {
 		log.Printf("Failed to check advisory lock: %v", err)
 		return
@@ -63,7 +75,7 @@ func (s *Server) runCleanupWithLock(ctx context.Context, days int) {
 	if !acquired {
 		return
 	}
-	defer s.releaseAdvisoryLock(ctx, cleanupLockID)
+	defer s.releaseAdvisoryLockOnConn(ctx, conn, cleanupLockID)
 
 	if err := s.dbQueries.DeleteOldSatelliteStatus(ctx, days); err != nil {
 		log.Printf("Status cleanup failed: %v", err)
@@ -77,8 +89,8 @@ func (s *Server) runCleanupWithLock(ctx context.Context, days int) {
 	log.Printf("Status cleanup completed (deleted records older than %d days)", days)
 }
 
-func (s *Server) tryAcquireAdvisoryLock(ctx context.Context, lockID int) (bool, error) {
-	row := s.db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID)
+func (s *Server) tryAcquireAdvisoryLockOnConn(ctx context.Context, conn *sql.Conn, lockID int) (bool, error) {
+	row := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID)
 	var acquired bool
 	if err := row.Scan(&acquired); err != nil {
 		return false, err
@@ -86,9 +98,12 @@ func (s *Server) tryAcquireAdvisoryLock(ctx context.Context, lockID int) (bool, 
 	return acquired, nil
 }
 
-func (s *Server) releaseAdvisoryLock(ctx context.Context, lockID int) {
-	if _, err := s.db.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", lockID); err != nil {
+func (s *Server) releaseAdvisoryLockOnConn(ctx context.Context, conn *sql.Conn, lockID int) {
+	var unlocked bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock($1)", lockID).Scan(&unlocked); err != nil {
 		log.Printf("Failed to release advisory lock: %v", err)
+	} else if !unlocked {
+		log.Printf("Advisory lock %d was not held by session during release", lockID)
 	}
 }
 
